@@ -332,9 +332,9 @@ inline bool isSupportedAclOp(DerView k) {
     return strEq(k, "dacl") || strEq(k, "oe") || strEq(k, "od") || strEq(k, "odel");
 }
 
-inline int32_t checkKeyClass(int64_t keyClass, int32_t rangeErr, bool hasPasscode = false) {
+inline int32_t checkKeyClass(int64_t keyClass, int32_t rangeErr) {
     if (keyClass < 0 || keyClass > 0xffffffffll) return rangeErr;
-    if ((static_cast<uint32_t>(keyClass) & 0x1fu) == kKeyClassAkpu && !hasPasscode) return kReturnNotFound;
+    if ((static_cast<uint32_t>(keyClass) & 0x1fu) == kKeyClassAkpu) return kReturnNotFound;
     return kReturnSuccess;
 }
 
@@ -347,7 +347,7 @@ inline bool findExternalData(DerView dict, DerView &outEd) {
     return true;
 }
 
-inline int32_t checkAcl(DerView ed, const char *op, bool hasPasscode = false) {
+inline int32_t checkAcl(DerView ed, const char *op) {
     if (!ed.data) return kReturnSuccess;
     DerView dict = ed;
     if (ed.len >= 2 && ed.data[0] == kTagOctet) {
@@ -389,7 +389,7 @@ inline int32_t checkAcl(DerView ed, const char *op, bool hasPasscode = false) {
     });
 
     if (badPrp) return kReturnPolicyInvalid;
-    if ((hasPrpTrue && !hasPasscode) || hasUnsupportedOrFalse) return kReturnPolicyError;
+    if (hasPrpTrue || hasUnsupportedOrFalse) return kReturnPolicyError;
     if (opEntries == 0) return hasPrp ? kReturnPolicyError : kReturnSuccess;
     if (!op) return kReturnSuccess;
 
@@ -463,8 +463,7 @@ struct ParsedRefKey {
     DerView ed{};
 };
 
-inline int32_t parseRefKeyBlob(const CryptoOps &crypto, DerView blob, ParsedRefKey &parsed,
-                               bool hasPasscode = false) {
+inline int32_t parseRefKeyBlob(const CryptoOps &crypto, DerView blob, ParsedRefKey &parsed) {
     if (!dictValidate(blob)) return kReturnDecodeError;
     DerView innerRk;
     if (!dictFind(blob, "rk", innerRk) || !dictValidate(innerRk)) return kReturnDecodeError;
@@ -486,7 +485,7 @@ inline int32_t parseRefKeyBlob(const CryptoOps &crypto, DerView blob, ParsedRefK
     if (!findExternalData(blob, ed)) return kReturnDecodeError;
     parsed.ed = ed;
     if (parsed.keyType != kKeyTypeSym) return kReturnUnsupported;
-    if (int32_t r = checkKeyClass(parsed.keyClass, kReturnDecodeError, hasPasscode)) return r;
+    if (int32_t r = checkKeyClass(parsed.keyClass, kReturnDecodeError)) return r;
 
     uint8_t expectedTag[kRefTagSize];
     if (!computeRefKeyBlobTag(crypto, parsed.keyClass, parsed.keyType, parsed.keyId, parsed.ed, expectedTag)) {
@@ -498,11 +497,10 @@ inline int32_t parseRefKeyBlob(const CryptoOps &crypto, DerView blob, ParsedRefK
 }
 
 inline int32_t buildRefKeyBlob(const CryptoOps &crypto, int64_t keyClass, int64_t keyType, DerView ed,
-                               uint8_t keyIdOut[kRefKeyIdSize], DerBuf &blobOut,
-                               bool hasPasscode = false) {
+                               uint8_t keyIdOut[kRefKeyIdSize], DerBuf &blobOut) {
     if (keyType != kKeyTypeSym) return kReturnUnsupported;
-    if (int32_t r = checkKeyClass(keyClass, kReturnBadArgument, hasPasscode)) return r;
-    if (int32_t r = checkAcl(ed, nullptr, hasPasscode)) return r;
+    if (int32_t r = checkKeyClass(keyClass, kReturnBadArgument)) return r;
+    if (int32_t r = checkAcl(ed, nullptr)) return r;
     if (!crypto.randomBytes(keyIdOut, kRefKeyIdSize)) return kReturnError;
 
     uint8_t idBuf[kRefKeyIdFieldSize];
@@ -636,8 +634,7 @@ inline int32_t unsealPayload(const CryptoOps &crypto, const ParsedRefKey &rk,
 // ---- Selector 43 multiplexer ----------------------------------------------------------------
 
 inline int32_t handleRefKeyMethod(const CryptoOps &crypto, int32_t /*keybagHandle*/,
-                                  const uint8_t *in, size_t inLen, DerBuf &out,
-                                  bool hasPasscode = false) {
+                                  const uint8_t *in, size_t inLen, DerBuf &out) {
     out.reset();
     const DerView req{in, inLen};
     if (!dictValidate(req)) return kReturnBadArgument;
@@ -654,7 +651,7 @@ inline int32_t handleRefKeyMethod(const CryptoOps &crypto, int32_t /*keybagHandl
         if (!dictFind(req, "kt", ktDer) || !readInt(ktDer, keyType)) return kReturnBadArgument;
         if (!findExternalData(req, edDer)) return kReturnBadArgument;
         uint8_t keyId[kRefKeyIdSize];
-        int32_t rc = buildRefKeyBlob(crypto, keyClass, keyType, edDer, keyId, out, hasPasscode);
+        int32_t rc = buildRefKeyBlob(crypto, keyClass, keyType, edDer, keyId, out);
         wipeBytes(keyId, sizeof keyId);
         return rc;
     }
@@ -666,8 +663,8 @@ inline int32_t handleRefKeyMethod(const CryptoOps &crypto, int32_t /*keybagHandl
             return kReturnBadArgument;
         }
         ParsedRefKey rk;
-        if (int32_t r = parseRefKeyBlob(crypto, rkDer, rk, hasPasscode)) return r;
-        if (int32_t r = checkAcl(rk.ed, "oe", hasPasscode)) return r;
+        if (int32_t r = parseRefKeyBlob(crypto, rkDer, rk)) return r;
+        if (int32_t r = checkAcl(rk.ed, "oe")) return r;
         return sealPayload(crypto, rk.keyClass, rk.keyId, plain, out);
     }
 
@@ -675,8 +672,8 @@ inline int32_t handleRefKeyMethod(const CryptoOps &crypto, int32_t /*keybagHandl
         DerView rkDer, dataDer;
         if (!dictFind(req, "rk", rkDer) || !dictFind(req, "d", dataDer)) return kReturnBadArgument;
         ParsedRefKey rk;
-        if (int32_t r = parseRefKeyBlob(crypto, rkDer, rk, hasPasscode)) return r;
-        if (int32_t r = checkAcl(rk.ed, "od", hasPasscode)) return r;
+        if (int32_t r = parseRefKeyBlob(crypto, rkDer, rk)) return r;
+        if (int32_t r = checkAcl(rk.ed, "od")) return r;
         return unsealPayload(crypto, rk, dataDer, out);
     }
 
@@ -690,15 +687,15 @@ inline int32_t handleRefKeyMethod(const CryptoOps &crypto, int32_t /*keybagHandl
         }
         if (!findExternalData(req, edDer)) return kReturnBadArgument;
         if (keyType != kKeyTypeSym) return kReturnUnsupported;
-        if (int32_t r = checkKeyClass(keyClass, kReturnBadArgument, hasPasscode)) return r;
-        if (int32_t r = checkAcl(edDer, "oe", hasPasscode)) return r;
+        if (int32_t r = checkKeyClass(keyClass, kReturnBadArgument)) return r;
+        if (int32_t r = checkAcl(edDer, "oe")) return r;
 
         uint8_t keyId[kRefKeyIdSize];
         uint8_t blobRaw[1024];
         uint8_t cipherRaw[kMaxPlaintextSize + 64];
         DerBuf blobDer{blobRaw, sizeof blobRaw};
         DerBuf cipherDer{cipherRaw, sizeof cipherRaw};
-        int32_t r = buildRefKeyBlob(crypto, keyClass, keyType, edDer, keyId, blobDer, hasPasscode);
+        int32_t r = buildRefKeyBlob(crypto, keyClass, keyType, edDer, keyId, blobDer);
         if (!r) r = sealPayload(crypto, keyClass, keyId, plain, cipherDer);
         wipeBytes(keyId, sizeof keyId);
         if (r) return r;
@@ -718,8 +715,8 @@ inline int32_t handleRefKeyMethod(const CryptoOps &crypto, int32_t /*keybagHandl
         DerView rkDer;
         if (!dictFind(req, "rk", rkDer)) return kReturnBadArgument;
         ParsedRefKey rk;
-        if (int32_t r = parseRefKeyBlob(crypto, rkDer, rk, hasPasscode)) return r;
-        if (int32_t r = checkAcl(rk.ed, "odel", hasPasscode)) return r;
+        if (int32_t r = parseRefKeyBlob(crypto, rkDer, rk)) return r;
+        if (int32_t r = checkAcl(rk.ed, "odel")) return r;
         return kReturnSuccess;
     }
 
